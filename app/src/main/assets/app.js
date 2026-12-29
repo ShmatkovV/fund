@@ -1,11 +1,11 @@
 (function(){
 'use strict';
-const C=window.FUND,bridge=window.FundBridge||null,$=q=>document.querySelector(q);
+const C=window.FUND,P=window.FUND_PHOTOS,bridge=window.FundBridge||null,$=q=>document.querySelector(q);
 const KEY='gbc.fund.local.v1',esc=v=>String(v??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 const rup=n=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:0}).format(n||0)+' ₽';
 const day=d=>d?d.slice(0,10).split('-').reverse().join('.'):'—';
 const state={db:C.blankDB(),page:'fund',draft:null,id:null,dirty:false,category:'Двигатель',filter:'all',search:'',period:'month',...C.periodRange('month'),cashFilter:'all',returnPage:'cash',loadError:''};
-let toastTimer;
+let toastTimer,photoToken=0,photosShown=[],pickItem=null,importChunks=null,backupBusy=false,restoreBusy=false;
 function notify(msg){const e=$('#toast');e.textContent=msg;e.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.hidden=true,4500);}
 function commit(db){try{localStorage.setItem(KEY,JSON.stringify(db));state.db=db;return true;}catch(e){notify('Не удалось сохранить. Проверьте свободное место.');return false;}}
 function init(){try{const raw=localStorage.getItem(KEY);if(raw)state.db=C.validateDB(JSON.parse(raw));else commit(state.db);}catch(e){state.loadError='Не удалось открыть базу: '+e.message+'. Восстановите резервную копию. Сохранение отключено.';}render();}
@@ -39,6 +39,44 @@ function render(){
  $('#nav').innerHTML='<div class="nav-inner">'+nav.map(([key,label,icon])=>'<button data-act="nav" data-page="'+key+'" class="'+(key===active?'active':'')+'"'+(key===active?' aria-current="page"':'')+'><span class="navicon" aria-hidden="true">'+icon+'</span>'+label+'</button>').join('')+'</div>';
  const pages={fund:renderFund,view:renderView,edit:renderEdit,sale:renderSale,cash:renderCash,finance:renderFinance,settings:renderSettings,op:renderOp};
  $('#main').innerHTML=(state.loadError?'<div class="banner bad">'+esc(state.loadError)+'</div>':'')+(pages[state.page]||renderFund)();
+ photoToken++;photosShown=[];if(state.page==='view'&&item())refreshPhotos(state.id);
+}
+async function refreshPhotos(itemId){
+ const token=++photoToken;
+ try{
+  const images=await P.list(itemId),target=$('#photo-gallery');
+  if(token!==photoToken||state.page!=='view'||state.id!==itemId||!target)return;
+  photosShown=images;
+  target.innerHTML=images.length?'<div class="photo-grid">'+images.map((p,i)=>'<div class="photo-tile"><button class="photo-thumb" data-act="view-photo" data-id="'+esc(p.id)+'" aria-label="Открыть фото '+(i+1)+'"><img alt="Фото '+(i+1)+'" src="'+esc(p.src)+'"></button>'+button('delete-photo','Удалить','light smallbtn','data-id="'+esc(p.id)+'"')+'</div>').join('')+'</div>':'<p class="muted">Фотографий пока нет.</p>';
+ }catch(e){if(token===photoToken&&state.page==='view'&&state.id===itemId&&$('#photo-gallery'))$('#photo-gallery').innerHTML='<p class="note">'+esc(e.message||'Не удалось открыть фотографии')+'</p>';}
+}
+async function addPhoto(itemId,src){
+ if(restoreBusy||state.loadError||!item(itemId)){notify('Не удалось сохранить фото: карточка недоступна');return;}
+ try{
+  await P.add({id:C.uid(),itemId,src,createdAt:Date.now()});
+  if(state.page==='view'&&state.id===itemId)await refreshPhotos(itemId);
+  notify('Фото сохранено');
+ }catch(e){notify(e.message||'Не удалось сохранить фото');}
+}
+function selectPhotos(){
+ if(restoreBusy||state.loadError||state.page!=='view'||!item())return;
+ if(bridge?.pickPhotos)bridge.pickPhotos(state.id);
+ else{pickItem=state.id;$('#photo-file').click();}
+}
+async function attachFiles(files,itemId){
+ for(const f of files.slice(0,P.MAX_PER_ITEM)){try{await addPhoto(itemId,await P.compress(f));}catch(e){notify(e.message||'Не удалось открыть фото');}}
+}
+function showPhoto(id){
+ const p=photosShown.find(x=>x.id===id&&x.itemId===state.id),viewer=$('#photo-viewer');if(!p||!viewer)return;
+ viewer.innerHTML='<img alt="Фотография детали" src="'+esc(p.src)+'">'+button('close-photo','Закрыть','light');viewer.hidden=false;
+}
+function closePhoto(){
+ const viewer=$('#photo-viewer');if(viewer&&!viewer.hidden){viewer.hidden=true;viewer.innerHTML='';return true;}return false;
+}
+async function deletePhoto(id){
+ if(!state.id||!photosShown.some(p=>p.id===id&&p.itemId===state.id)||!confirm('Удалить эту фотографию из карточки?'))return;
+ const itemId=state.id;
+ try{await P.remove(id,itemId);if(state.page==='view'&&state.id===itemId)await refreshPhotos(itemId);notify('Фото удалено');}catch(e){notify(e.message);}
 }
 function renderFund(){
  const items=state.db.items.filter(x=>x.kind===state.category),working=items.filter(x=>x.status===C.STATUS[1]).length,ready=items.filter(C.canSell).length,invested=items.filter(x=>!x.sale).reduce((sum,x)=>sum+C.cost(x).total,0);
@@ -62,6 +100,7 @@ function renderView(){
  const related=C.ledger(state.db).filter(e=>e.itemId===x.id&&e.type==='payout');
  return backButton('Фонд')+title(num(x),name(x),button('edit-item','Изменить','secondary'))+
  '<div class="vstack"><section class="card"><div class="row between"><b>'+esc(x.kind==='Двигатель'?'ДВС':x.kind)+'</b>'+badge(x.status)+'</div>'+row('Модель / название',x.name)+(x.serial?row('Маркировка',x.serial):'')+(x.compatibility?row('Применимость',x.compatibility):'')+row('Поступил',day(x.receivedDate))+(x.notes?'<div class="divider"></div><p style="white-space:pre-wrap">'+esc(x.notes)+'</p>':'')+(x.status===C.STATUS[0]&&!(x.kind==='Запчасть'&&!x.works.length)?button('start-work','Начать восстановление','primary block'):'')+'</section>'+
+ '<section class="card"><div class="card-title">Фотографии</div><div id="photo-gallery"><p class="muted">Загрузка фотографий…</p></div>'+button('add-photos','＋ Добавить фото','secondary block')+'</section>'+
  (x.kind==='Запчасть'&&!x.works.length?'':'<section class="card"><div class="card-title">Работы <span class="progress">'+p.done+' / '+p.total+'</span></div>'+(x.works.length?x.works.map((w,i)=>'<div class="work-row"><button type="button" class="work-toggle '+(w.done?'done':'todo')+'" data-act="toggle-work" data-index="'+i+'" aria-pressed="'+w.done+'" aria-label="'+esc((w.done?'Выполнено: ':'Не выполнено: ')+w.name)+'"'+(x.sale?' disabled':'')+'><span>'+ (w.done?'✓':'')+'</span></button><span class="work-text">'+esc(w.name)+' <small>· '+w.quantity+' шт.</small></span></div>').join(''):'<p class="muted">Добавьте работы через «Изменить».</p>')+'</section>')+
  '<section class="card"><div class="card-title">Учтённые затраты</div>'+row('Приобретение',x.acquisitionCost===null?'Не указано':rup(c.purchase))+row('Запчасти и материалы',rup(c.parts))+row('Другие расходы',rup(c.expenses))+
  (x.parts.length?'<div class="divider"></div>'+x.parts.map(v=>row(v.name+' · '+v.quantity+' шт.',rup(v.cost*v.quantity))).join(''):'')+
@@ -146,8 +185,8 @@ function renderFinance(){
  '<section class="card"><div class="card-title">Фонд и оборудование</div>'+row('Непроданных единиц (сейчас)',String(now.unsoldCount))+row('Учтённые вложения в непроданные',rup(now.unsoldCost))+row('Затраты на фонд за период',rup(r.unitOutflow))+row('Покупка оборудования за период',rup(r.equipment))+'<div class="total"><span>Остаток кассы на конец периода</span><b class="money">'+rup(r.closing)+'</b></div></section></div>';
 }
 function renderSettings(){
- return title('Настройки','Резервная копия и данные')+'<div class="vstack"><section class="card"><div class="card-title">Резервная копия</div><p class="muted">Сохраняет весь фонд и кассу в одном JSON-файле. Храните копию отдельно от телефона.</p><div class="vstack" style="margin-top:12px">'+button('backup','Сохранить копию','primary block')+button('restore','Восстановить из JSON','secondary block')+'</div></section>'+
- '<section class="card"><div class="card-title">О приложении <span class="pill">v1.1 α</span></div>'+row('База','Отдельная от ГБЦ ЦЕХ')+row('Хранение','На этом телефоне')+'<p class="note">Синхронизация между устройствами пока не подключена.</p></section></div>';
+ return title('Настройки','Резервная копия и данные')+'<div class="vstack"><section class="card"><div class="card-title">Резервная копия</div><p class="muted">Сохраняет фонд, кассу и фотографии в одном JSON-файле (до 64 МБ). Храните копию отдельно от телефона.</p><div class="vstack" style="margin-top:12px">'+button('backup','Сохранить копию','primary block')+button('restore','Восстановить из JSON','secondary block')+'</div></section>'+
+ '<section class="card"><div class="card-title">О приложении <span class="pill">v1.2 α</span></div>'+row('База','Отдельная от ГБЦ ЦЕХ')+row('Хранение','На этом телефоне')+'<p class="note">Синхронизация между устройствами пока не подключена.</p></section></div>';
 }
 function saveItem(){
  if(state.loadError){notify(state.loadError);return;}
@@ -161,6 +200,8 @@ function saveOp(){
 }
 function returnFromOp(){const ret=state.returnPage;state.draft=null;state.dirty=false;if(ret==='view'&&item())openItem(state.id);else go('cash');}
 function back(){
+ if(closePhoto())return;
+ if(restoreBusy)return;
  if(state.dirty&&!confirm('Отменить несохранённые изменения?'))return;
  state.dirty=false;
  if(state.page==='op'){returnFromOp();return;}
@@ -168,19 +209,39 @@ function back(){
  if(['edit','view','sale'].includes(state.page)){go('fund');return;}
  if(state.page!=='fund')go('fund');else if(bridge?.exit)bridge.exit();
 }
-function backup(){
+async function backup(){
  if(state.loadError){notify('Не удалось загрузить базу. Восстановите исправную копию.');return;}
- const json=JSON.stringify({...state.db,exportedAt:new Date().toISOString()},null,2),filename='FUND_backup_'+C.today()+'.json';
- if(bridge?.exportBackup)bridge.exportBackup(json,filename);else{
- const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([json],{type:'application/json'}));a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);}
+ if(backupBusy||restoreBusy)return;backupBusy=true;
+ try{
+  let photos;try{photos=await P.list();}catch(e){if(!confirm('Фото недоступны. Сохранить только учёт фонда и кассы?'))return;}
+  const allowed=new Set(state.db.items.map(x=>x.id));
+  const json=JSON.stringify({...state.db,...(photos?{photos:photos.filter(x=>allowed.has(x.itemId))}:{}),exportedAt:new Date().toISOString()}),filename='FUND_backup_'+C.today()+'.json';
+  if(new Blob([json]).size>P.MAX_BACKUP_BYTES)throw Error('Резервная копия превышает 64 МБ');
+  if(bridge?.beginBackup&&bridge?.appendBackup&&bridge?.finishBackup&&json.length>50000){
+   bridge.beginBackup(filename);
+   for(let from=0;from<json.length;){let end=Math.min(json.length,from+50000);if(end<json.length&&/[\uD800-\uDBFF]/.test(json[end-1]))end--;bridge.appendBackup(json.slice(from,end));from=end;}
+   bridge.finishBackup();
+  }else if(bridge?.exportBackup)bridge.exportBackup(json,filename);
+  else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([json],{type:'application/json'}));a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);}
+ }catch(e){notify('Не удалось создать копию: '+e.message);}finally{backupBusy=false;}
 }
-function restore(raw){
- try{const db=C.validateDB(JSON.parse(raw));if(!confirm('Восстановить '+db.items.length+' деталей и '+db.ops.length+' операций? Текущая база будет заменена.'))return;
- const prev=localStorage.getItem(KEY);if(prev)localStorage.setItem(KEY+'.beforeRestore',prev);
- if(commit(db)){state.loadError='';state.dirty=false;go('fund');notify('Фонд восстановлен');}}
- catch(e){notify('Не удалось восстановить: '+e.message);}
+async function restore(raw){
+ if(restoreBusy||backupBusy)return;restoreBusy=true;
+ try{
+  const parsed=JSON.parse(raw),db=C.validateDB(parsed),photos=P.validateBackup(parsed.photos??[],db.items);
+  if(!confirm('Восстановить '+db.items.length+' деталей, '+db.ops.length+' операций и '+photos.length+' фото? Текущая база и фотографии будут заменены.'))return;
+  const previous=state.db,prevRaw=localStorage.getItem(KEY);
+  if(!commit(db))return;
+  try{await P.replaceAll(photos,db.items);}catch(e){
+   // The photo transaction is atomic; restore original accounting state if it failed.
+   try{if(prevRaw===null)localStorage.removeItem(KEY);else localStorage.setItem(KEY,prevRaw);state.db=previous;}catch(rollback){state.loadError='Ошибка восстановления. Не изменяйте базу до повторного импорта.';}
+   throw e;
+  }
+  state.loadError='';state.dirty=false;go('fund');notify('Фонд и фотографии восстановлены');
+ }catch(e){notify('Не удалось восстановить: '+e.message);}finally{restoreBusy=false;}
 }
 function handleInput(t){
+ if(restoreBusy)return;
  const d=t.dataset||{};
  if(d.search==='fund'){state.search=t.value;const e=$('#fund-list');if(e)e.innerHTML=fundList();return;}
  if(d.periodField){state[d.periodField]=t.value;state.period='custom';return;}
@@ -193,9 +254,14 @@ function handleInput(t){
  if(state.page==='edit'){const el=$('#draft-cost');if(el)el.textContent=rup(draftCost(state.draft));}
 }
 document.addEventListener('input',e=>handleInput(e.target));
-document.addEventListener('change',e=>{const t=e.target;if(t.id==='import-file'&&t.files?.[0]){const f=t.files[0];if(f.size>8000000){notify('Файл слишком большой');return;}f.text().then(restore).catch(()=>notify('Не удалось открыть файл'));t.value='';return;}handleInput(t);if(t.dataset?.periodField)render();});
+document.addEventListener('change',e=>{
+ const t=e.target;
+ if(t.id==='photo-file'){const files=Array.from(t.files||[]),id=pickItem;pickItem=null;t.value='';if(id)attachFiles(files,id);return;}
+ if(t.id==='import-file'&&t.files?.[0]){const f=t.files[0];if(f.size>P.MAX_BACKUP_BYTES){notify('Файл превышает 64 МБ');return;}f.text().then(restore).catch(()=>notify('Не удалось открыть файл'));t.value='';return;}
+ handleInput(t);if(t.dataset?.periodField)render();
+});
 document.addEventListener('click',e=>{
- const b=e.target.closest('[data-act]');if(!b||b.disabled)return;const d=b.dataset;
+ const b=e.target.closest('[data-act]');if(!b||b.disabled||restoreBusy)return;const d=b.dataset;
  try{switch(d.act){
  case 'nav':go(d.page);break;
  case 'back':back();break;
@@ -206,6 +272,10 @@ document.addEventListener('click',e=>{
  case 'new-item':openEdit();break;
  case 'open-item':openItem(d.id);break;
  case 'edit-item':openEdit(state.id);break;
+ case 'add-photos':selectPhotos();break;
+ case 'view-photo':showPhoto(d.id);break;
+ case 'close-photo':closePhoto();break;
+ case 'delete-photo':return deletePhoto(d.id);
  case 'add-preset':{const v=$('#work-select').value;if(!v){notify('Выберите работу');break;}state.draft.works.push(C.blankWork(v));state.dirty=true;render();break;}
  case 'add-row':if(state.page==='edit'&&['works','parts','expenses'].includes(d.kind)&&!(state.draft.sale&&d.kind==='works')){state.draft[d.kind].push(d.kind==='works'?C.blankWork():d.kind==='parts'?C.blankPart():C.blankExpense());state.dirty=true;render();}break;
  case 'remove-row':if(state.page==='edit'&&['works','parts','expenses'].includes(d.kind)&&!(state.draft.sale&&d.kind==='works')){state.draft[d.kind].splice(Number(d.index),1);state.dirty=true;render();}break;
@@ -219,11 +289,18 @@ document.addEventListener('click',e=>{
  case 'edit-op':openOp(op(d.id)?.type,'',d.id);break;
  case 'save-op':saveOp();break;
  case 'void-op':if(confirm('Отменить операцию? Она останется в истории без влияния на кассу.')){state.draft.voided=true;saveOp();}break;
- case 'backup':backup();break;
+ case 'backup':return backup();
  case 'restore':if(bridge?.importBackup)bridge.importBackup();else $('#import-file').click();break;
  default:break;
  }}catch(e){notify(e.message||'Не удалось выполнить действие');}
 });
-window.FundNative={onEvent(raw){try{const e=JSON.parse(raw);if(e.type==='import')restore(e.payload);else notify(e.message);}catch(e){notify('Ошибка обработки файла');}},back};
+window.FundNative={onEvent(raw){try{const e=JSON.parse(raw);
+ if(e.type==='photo'){const p=JSON.parse(e.payload);return addPhoto(p.itemId,p.src);}
+ if(e.type==='import')return restore(e.payload);
+ if(e.type==='import-start'){importChunks=[];return;}
+ if(e.type==='import-chunk'){if(importChunks)importChunks.push(e.payload);return;}
+ if(e.type==='import-end'){if(importChunks){const payload=importChunks.join('');importChunks=null;return restore(payload);}return;}
+ notify(e.message);
+ }catch(e){notify('Ошибка обработки файла');}},back};
 init();
 })();

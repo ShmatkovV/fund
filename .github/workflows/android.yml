@@ -34,9 +34,9 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk > apk-info.txt
           sed -n '1,8p' apk-info.txt
-          cp app/build/outputs/apk/debug/app-debug.apk FUND_1.1.apk
+          cp app/build/outputs/apk/debug/app-debug.apk FUND_1.2.apk
       - uses: actions/upload-artifact@v4
         with:
           name: fund-apk
-          path: FUND_1.1.apk
+          path: FUND_1.2.apk
           if-no-files-found: error
