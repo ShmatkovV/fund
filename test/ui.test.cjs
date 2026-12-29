@@ -33,8 +33,27 @@ a.click('nav',{page:'finance'});a.click('period',{period:'all'});assert.match(a.
 a.date('from','2099-01-01');a.date('to','2025-01-01');assert.match(a.html(),/Проверьте границы периода/);a.click('period',{period:'all'});
 a.click('nav',{page:'fund'});a.click('new-item');a.set('kind','ГБЦ');a.set('name','Тест ГБЦ');a.set('acquisitionCost',3000);a.click('save-item');assert.equal(saved().items[1].acquisitionCost,3000);
 a.click('edit-item');a.set('notes','Сохранить примечание');a.click('save-item');assert.equal(saved().items[1].notes,'Сохранить примечание');
-a=env();assert.match(a.html(),/Ф-002/);assert.match(a.html(),/Ф-001/);
+a=env();assert.match(a.html(),/Ф-001/);assert.doesNotMatch(a.html(),/Ф-002/);
+a.click('category',{category:'ГБЦ'});assert.match(a.html(),/Ф-002/);assert.doesNotMatch(a.html(),/Ф-001/);
 a.click('nav',{page:'settings'});a.click('backup');const exported=a.calls.find(c=>c[0]==='backup');assert.ok(exported);assert.equal(JSON.parse(exported[1]).app,'GBC_FUND');
 storage.delete(key);a=env();assert.equal(saved().items.length,0);a.event({type:'import',payload:exported[1]});assert.equal(saved().items.length,2);assert.equal(saved().ops.length,4);assert.equal(saved().counter,2);
 a.event({type:'import',payload:'{"schemaVersion":1,"orders":[]}'});assert.equal(saved().items.length,2);assert.match(a.map.toast.textContent,/Не удалось восстановить/);
 console.log('PASS: all four pages, local persistence, item and order creation, real expenses, checklist status, direct sale, deposits, payout, equipment, financial period, backup/export and restore.');
+
+// Three real tabs; parts have their own cards and sale.
+a.click('category',{category:'Двигатель'});assert.match(a.html(),/Ф-001/);assert.doesNotMatch(a.html(),/Ф-002/);
+a.click('open-item',{id:x.id});assert.doesNotMatch(a.html(),/Снятые запчасти/);a.click('back');
+a.click('category',{category:'Запчасть'});a.click('new-item');assert.match(a.html(),/Наименование запчасти/);assert.doesNotMatch(a.html(),/donorId|Мотор-донор/);
+a.set('name','Турбина');a.set('compatibility','M57');a.set('acquisitionCost','1000');a.click('save-item');
+let spare=saved().items[2];assert.equal(spare.kind,'Запчасть');assert.ok(!('donorId' in spare));assert.equal(spare.number,3);assert.equal(spare.acquisitionCost,1000);
+assert.doesNotMatch(a.html(),/Мотор-донор|Ф-001/);assert.match(a.html(),/data-act="sell-item"/);
+a.click('sell-item');a.set('amount','6000');a.set('destination','cash');a.click('save-sale');
+assert.equal(saved().items[2].sale.amount,6000);assert.equal(saved().items[2].status,'Продан');
+a.click('back');assert.match(a.html(),/Турбина/);assert.doesNotMatch(a.html(),/Тест ГБЦ/);
+a.click('fund-filter',{filter:'sold'});assert.match(a.html(),/Турбина/);
+a.click('category',{category:'Двигатель'});a.click('open-item',{id:x.id});assert.doesNotMatch(a.html(),/Турбина/);
+a.click('nav',{page:'finance'});a.click('period',{period:'all'});assert.match(a.html(),/Продажи по разделам/);assert.match(a.html(),/Запчасти · 1 шт\./);
+a.click('nav',{page:'settings'});a.click('backup');const exported2=a.calls.filter(c=>c[0]==='backup').at(-1);assert.equal(JSON.parse(exported2[1]).schemaVersion,2);
+storage.delete(key);a=env();a.event({type:'import',payload:exported2[1]});assert.equal(saved().items[2].id,spare.id);assert.equal(saved().items[2].sale.amount,6000);
+a.click('category',{category:'Запчасть'});assert.match(a.html(),/Турбина/);
+console.log('PASS: independent parts, cash sale, section reports, backup and restoration.');

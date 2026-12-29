@@ -9,3 +9,14 @@ main{max-width:760px;margin:auto;padding:17px 14px calc(var(--nav) + 32px + env(
 #toast{position:fixed;z-index:50;bottom:calc(var(--nav) + 14px + env(safe-area-inset-bottom));max-width:92%;left:50%;transform:translateX(-50%);background:#20332a;color:white;padding:12px 15px;border-radius:10px;font-size:14px;box-shadow:0 4px 15px #0003;pointer-events:none}
 @media(min-width:650px){main{padding:22px 22px 100px}.metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:350px){.section-head{align-items:flex-start}.btn{padding:10px}.total b{font-size:18px}.balance-card strong{font-size:26px}.card{padding:12px}}
+
+/* Фонд: три самостоятельных каталога */
+.category-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:0 0 14px}
+.category-tab{display:flex;align-items:center;justify-content:center;gap:6px;min-height:48px;padding:8px 5px;border:1px solid var(--border);border-radius:11px;background:var(--paper);color:var(--muted);font-weight:750;font-size:14px;min-width:0}
+.category-tab b{font-size:11px;border-radius:6px;padding:3px 5px;background:#edf0ed;color:var(--muted);font-variant-numeric:tabular-nums}
+.category-tab.active{background:var(--green);border-color:var(--green);color:white}
+.category-tab.active b{background:#ffffff28;color:white}
+.category-tab span{overflow-wrap:anywhere}
+.formgrid>.full{grid-column:1/-1}
+.sumrow b{white-space:normal;overflow-wrap:anywhere;min-width:0}
+@media(max-width:350px){.category-tab{font-size:12px;gap:4px;padding:6px 3px}}

@@ -1,6 +1,6 @@
 (function(root,factory){if(typeof module==='object'&&module.exports)module.exports=factory();else root.FUND=factory();})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
-const SCHEMA=1, APP='GBC_FUND', TYPES=['Двигатель','ГБЦ'], PEOPLE=['Тимур','Виктор'], STATUS=['На складе','В восстановлении','Готов к продаже','Продан'];
+const SCHEMA=2, APP='GBC_FUND', TYPES=['ГБЦ','Двигатель','Запчасть'], PEOPLE=['Тимур','Виктор'], STATUS=['На складе','В восстановлении','Готов к продаже','Продан'];
 const DEFAULT_WORKS=['Разборка','Мойка','Опрессовка','Дефектовка','Шлифовка','Замена направляющих','Обработка седел','Притирка клапанов','Сборка','Контроль'];
 const clone=v=>JSON.parse(JSON.stringify(v));
 const today=(d=new Date())=>{const x=new Date(d);return new Date(x.getTime()-x.getTimezoneOffset()*60000).toISOString().slice(0,10)};
@@ -18,7 +18,7 @@ function validDate(v){if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))ret
 function date(v,label='Дата'){if(!validDate(v)||v>today())throw Error(label+': укажите дату не позже сегодня');return v;}
 function id(v){if(typeof v!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(v))throw Error('Некорректный идентификатор');return v;}
 function checkList(rows,fn,label){if(!Array.isArray(rows)||rows.length>500)throw Error(label+': не более 500 записей');const out=rows.map(fn);if(new Set(out.map(x=>x.id)).size!==out.length)throw Error('Повторяющиеся записи');return out;}
-const blankItem=()=>({id:uid(),number:null,kind:'Двигатель',name:'',serial:'',receivedDate:today(),acquisitionCost:null,acquisitionDate:today(),notes:'',status:STATUS[0],works:[],parts:[],expenses:[],sale:null});
+const blankItem=(kind='Двигатель')=>({id:uid(),number:null,kind,name:'',serial:'',compatibility:'',receivedDate:today(),acquisitionCost:null,acquisitionDate:today(),notes:'',status:STATUS[0],works:[],parts:[],expenses:[],sale:null});
 const blankWork=(name='')=>({id:uid(),name,quantity:1,done:false});
 const blankPart=()=>({id:uid(),name:'',quantity:1,cost:'',date:today()});
 const blankExpense=()=>({id:uid(),name:'',amount:'',date:today()});
@@ -26,6 +26,7 @@ const workProgress=x=>({total:x.works.length,done:x.works.filter(w=>w.done===tru
 function reconcile(x){
  const p=workProgress(x);
  if(x.sale)return {...x,status:STATUS[3]};
+ if(x.kind==='Запчасть'&&!p.total)return {...x,status:STATUS[0]};
  if(p.total>0&&p.done===p.total)return {...x,status:STATUS[2]};
  if(p.done>0||x.status===STATUS[1]||x.status===STATUS[2])return {...x,status:STATUS[1]};
  return {...x,status:STATUS[0]};
@@ -35,7 +36,7 @@ function validateItem(x){
  if(!STATUS.includes(x.status))throw Error('Некорректный статус фонда');
  const receivedDate=date(x.receivedDate,'Дата поступления'),acquisitionCost=money(x.acquisitionCost,'Стоимость приобретения',true);
  const acquisitionDate=acquisitionCost!==null&&acquisitionCost>0?date(x.acquisitionDate,'Дата оплаты приобретения'):null;
- const v={id:id(x.id),number:x.number??null,kind:x.kind,name:text(x.name,'Модель / название'),serial:text(x.serial,'Маркировка',100,false),receivedDate,acquisitionCost,acquisitionDate,notes:text(x.notes,'Примечание',3000,false),status:x.status,
+ const v={id:id(x.id),number:x.number??null,kind:x.kind,name:text(x.name,'Модель / название'),serial:text(x.serial,'Маркировка',100,false),compatibility:x.kind==='Запчасть'?text(x.compatibility,'Применимость',200,false):'',receivedDate,acquisitionCost,acquisitionDate,notes:text(x.notes,'Примечание',3000,false),status:x.status,
  works:checkList(x.works,w=>({id:id(w.id),name:text(w.name,'Работа'),quantity:qty(w.quantity),done:w.done===true}),'Работы'),
  parts:checkList(x.parts,p=>({id:id(p.id),name:text(p.name,'Запчасть / материал'),quantity:qty(p.quantity),cost:money(p.cost,'Входная цена'),date:date(p.date,'Дата оплаты запчасти')}),'Запчасти'),
  expenses:checkList(x.expenses,e=>({id:id(e.id),name:text(e.name,'Расход'),amount:money(e.amount,'Расход',false,true),date:date(e.date,'Дата расхода')}),'Расходы'),sale:null};
@@ -43,18 +44,19 @@ function validateItem(x){
  if(x.sale!==null&&x.sale!==undefined){
    if(!['cash','timur'].includes(x.sale.destination))throw Error('Выберите получателя продажи');
    const p=workProgress(v);
-   if(!p.total||p.done!==p.total)throw Error('Завершите все работы перед продажей');
+   if(!(v.kind==='Запчасть'&&!p.total)&&(!p.total||p.done!==p.total))throw Error('Завершите все работы перед продажей');
    const sd=date(x.sale.date,'Дата продажи');if(sd<v.receivedDate)throw Error('Дата продажи раньше поступления');
    v.sale={date:sd,amount:money(x.sale.amount,'Цена продажи',false,true),destination:x.sale.destination};
  }
  return reconcile(v);
 }
-function startItem(x){if(x.sale||x.status!==STATUS[0])throw Error('Восстановление уже начато');return validateItem({...x,status:STATUS[1]});}
+const canSell=x=>!!x&&!x.sale&&(x.status===STATUS[2]||x.kind==='Запчасть'&&x.works.length===0);
+function startItem(x){if(x.sale||x.status!==STATUS[0])throw Error('Восстановление уже начато');if(x.kind==='Запчасть'&&!x.works.length)throw Error('Добавьте работы по запчасти или продайте её без восстановления');return validateItem({...x,status:STATUS[1]});}
 function toggleWork(x,i){
- if(x.sale)throw Error('Мотор продан');const v=clone(x);if(!v.works[i])throw Error('Работа не найдена');v.status=STATUS[1];v.works[i].done=!v.works[i].done;return validateItem(v);
+ if(x.sale)throw Error('Позиция продана');const v=clone(x);if(!v.works[i])throw Error('Работа не найдена');v.status=STATUS[1];v.works[i].done=!v.works[i].done;return validateItem(v);
 }
 function recordSale(x,sale){
- if(!x.sale&&x.status!==STATUS[2])throw Error('Продать можно только готовую деталь');
+ if(!x.sale&&!canSell(x))throw Error('Продать можно только готовую деталь');
  return validateItem({...x,sale:{...sale},status:STATUS[3]});
 }
 function cancelSale(x){if(!x.sale)throw Error('Продажа не найдена');return validateItem({...x,sale:null,status:STATUS[2]});}
@@ -65,7 +67,7 @@ function validateOp(x,items){
  const person=x.type==='equipment'?null:x.person;
  if(x.type!=='equipment'&&!PEOPLE.includes(person))throw Error('Выберите Виктора или Тимура');
  const itemId=x.type==='payout'?id(x.itemId):null;
- if(itemId&&!items.some(i=>i.id===itemId))throw Error('Выберите мотор или ГБЦ');
+ if(itemId&&!items.some(i=>i.id===itemId))throw Error('Выберите позицию фонда');
  return {id:id(x.id),type:x.type,date:date(x.date),person,itemId,amount:money(x.amount,'Сумма',false,true),note:text(x.note,x.type==='equipment'?'Оборудование':'Назначение',300,x.type==='equipment'),voided:x.voided===true};
 }
 function saveItem(db,raw){
@@ -78,8 +80,9 @@ function saveOp(db,raw){
  if(i>=0)next.ops[i]=v;else next.ops.push(v);return next;
 }
 function validateDB(raw){
- if(!raw||raw.app!==APP||raw.schemaVersion!==SCHEMA)throw Error('Это не резервная копия приложения ФОНД');
+ if(!raw||raw.app!==APP||![1,SCHEMA].includes(raw.schemaVersion))throw Error('Это не резервная копия приложения ФОНД');
  if(!Array.isArray(raw.items)||!Array.isArray(raw.ops)||raw.items.length>20000||raw.ops.length>50000)throw Error('Неверный формат базы');
+ if(raw.schemaVersion===1&&raw.items.some(x=>!x||!['Двигатель','ГБЦ'].includes(x.kind)))throw Error('Неверные категории в старой резервной копии');
  const items=raw.items.map(validateItem),ops=raw.ops.map(x=>validateOp(x,items));
  if(items.some(x=>x.number===null)||new Set(items.map(x=>x.id)).size!==items.length||new Set(items.map(x=>x.number)).size!==items.length||new Set(ops.map(x=>x.id)).size!==ops.length)throw Error('Дублирующиеся идентификаторы или номера');
  const counter=Math.max(0,...items.map(x=>x.number));
@@ -118,7 +121,8 @@ function report(db,from='',to=''){
  const total=(type,person=null)=>active.filter(e=>e.type===type&&(!person||e.person===person)).reduce((s,e)=>s+e.amount,0);
  const sales=db.items.filter(x=>x.sale&&inPeriod(x.sale.date,from,to)),revenue=sales.reduce((s,x)=>s+x.sale.amount,0),soldCost=sales.reduce((s,x)=>s+cost(x).total,0);
  const unsold=db.items.filter(x=>!x.sale);
- return {entries,opening,inflow,outflow,closing:opening+inflow-outflow,balance:all.reduce((s,e)=>s+e.delta,0),cashSales:total('sale'),directSales:total('directSale'),contribution:Object.fromEntries(PEOPLE.map(p=>[p,total('contribution',p)])),payout:Object.fromEntries(PEOPLE.map(p=>[p,total('payout',p)])),equipment:total('equipment'),unitOutflow:total('acquisition')+total('part')+total('expense'),salesCount:sales.length,revenue,soldCost,saleResult:revenue-soldCost,unsoldCount:unsold.length,unsoldCost:unsold.reduce((s,x)=>s+cost(x).total,0),missingPurchase:sales.filter(x=>x.acquisitionCost===null).length};
+ const byKind=Object.fromEntries(TYPES.map(kind=>{const sold=sales.filter(x=>x.kind===kind),stock=unsold.filter(x=>x.kind===kind);return [kind,{salesCount:sold.length,revenue:sold.reduce((s,x)=>s+x.sale.amount,0),soldCost:sold.reduce((s,x)=>s+cost(x).total,0),unsoldCount:stock.length,unsoldCost:stock.reduce((s,x)=>s+cost(x).total,0)}];}));
+ return {byKind,entries,opening,inflow,outflow,closing:opening+inflow-outflow,balance:all.reduce((s,e)=>s+e.delta,0),cashSales:total('sale'),directSales:total('directSale'),contribution:Object.fromEntries(PEOPLE.map(p=>[p,total('contribution',p)])),payout:Object.fromEntries(PEOPLE.map(p=>[p,total('payout',p)])),equipment:total('equipment'),unitOutflow:total('acquisition')+total('part')+total('expense'),salesCount:sales.length,revenue,soldCost,saleResult:revenue-soldCost,unsoldCount:unsold.length,unsoldCost:unsold.reduce((s,x)=>s+cost(x).total,0),missingPurchase:sales.filter(x=>x.acquisitionCost===null).length};
 }
-return {APP,SCHEMA,TYPES,PEOPLE,STATUS,DEFAULT_WORKS,clone,today,uid,blankDB,blankItem,blankWork,blankPart,blankExpense,validateItem,workProgress,startItem,toggleWork,recordSale,cancelSale,cost,blankOp,validateOp,saveItem,saveOp,validateDB,itemNo,ledger,inPeriod,periodRange,report};
+return {APP,SCHEMA,TYPES,PEOPLE,STATUS,DEFAULT_WORKS,clone,today,uid,blankDB,blankItem,blankWork,blankPart,blankExpense,validateItem,workProgress,canSell,startItem,toggleWork,recordSale,cancelSale,cost,blankOp,validateOp,saveItem,saveOp,validateDB,itemNo,ledger,inPeriod,periodRange,report};
 });

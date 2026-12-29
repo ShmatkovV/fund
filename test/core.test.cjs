@@ -31,3 +31,29 @@ assert.throws(()=>C.saveItem(db,{...C.blankItem(),name:'Ошибка',parts:[{..
 assert.equal(C.cost(C.validateItem({...C.blankItem(),name:'Бесплатная деталь',acquisitionCost:0})).total,0);
 assert.throws(()=>C.report(db,d4,d1));
 console.log('PASS: independent database; fund numbering, optional purchase, work checklist, real cost, received and direct sale, cash contributions, payouts, equipment, custom period, operation cancellation, invalid backup.');
+
+// New stock categories; migration preserves legacy transactions and numbering.
+const legacy=JSON.parse(JSON.stringify(db));legacy.schemaVersion=1;
+for(const i of legacy.items){delete i.compatibility;}
+const migrated=C.validateDB(legacy);assert.equal(migrated.schemaVersion,2);
+assert.deepEqual(migrated.items,db.items);assert.deepEqual(migrated.ops,db.ops);
+assert.equal(C.report(migrated).balance,C.report(db).balance);
+let stock=C.blankDB(),engine={...C.blankItem('Двигатель'),name:'ДВС',receivedDate:d1,acquisitionCost:10000,acquisitionDate:d1};
+stock=C.saveItem(stock,engine);
+let part={...C.blankItem('Запчасть'),name:'Турбина',compatibility:'M57',receivedDate:d2,acquisitionCost:1000,acquisitionDate:d2};
+assert.equal(C.saveItem(C.blankDB(),part).items.length,1); // No engine needed.
+stock=C.saveItem(stock,part);part=stock.items[1];assert.equal(part.status,C.STATUS[0]);assert.ok(C.canSell(part));
+assert.equal(C.report(stock).balance,-11000);assert.equal(C.cost(part).total,1000);
+part=C.recordSale(part,{date:d3,amount:6000,destination:'cash'});stock=C.saveItem(stock,part);
+assert.equal(C.report(stock).balance,-5000);assert.equal(C.report(stock).revenue,6000);
+assert.deepEqual(C.report(stock).byKind.Запчасть,{salesCount:1,revenue:6000,soldCost:1000,unsoldCount:0,unsoldCost:0});
+assert.equal(C.report(stock).byKind.Двигатель.unsoldCost,10000);
+stock=C.saveItem(stock,C.cancelSale(stock.items[1]));assert.equal(stock.items[1].status,C.STATUS[0]);assert.ok(C.canSell(stock.items[1]));
+let second={...C.blankItem('Запчасть'),name:'ТНВД',receivedDate:d2,works:[C.blankWork('Проверка')],expenses:[{...C.blankExpense(),name:'Тестирование',amount:500,date:d2}]};
+stock=C.saveItem(stock,second);second=stock.items[2];assert.ok(!C.canSell(second));assert.throws(()=>C.recordSale(second,{date:d3,amount:4000,destination:'cash'}));
+second=C.toggleWork(second,0);assert.ok(C.canSell(second));stock=C.saveItem(stock,C.recordSale(second,{date:d3,amount:4000,destination:'timur'}));
+assert.equal(C.report(stock).balance,-11500);assert.equal(C.report(stock).directSales,4000);assert.equal(C.report(stock).byKind.Запчасть.soldCost,500);
+assert.deepEqual(C.validateDB(JSON.parse(JSON.stringify(stock))),stock);
+const previousDraft=C.clone(stock);previousDraft.items[1].donorId='old-link';
+assert.deepEqual(C.validateDB(previousDraft),stock);
+console.log('PASS: independent spare parts, prior draft migration, own acquisition, direct sale, optional work, cancellation.');
