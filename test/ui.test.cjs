@@ -1,0 +1,40 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
+const src=path.join(__dirname,'../app/src/main/assets');
+const code=fs.readFileSync(path.join(src,'core.js'),'utf8')+'\n'+fs.readFileSync(path.join(src,'app.js'),'utf8');
+const storage=new Map(),key='gbc.fund.local.v1',saved=()=>JSON.parse(storage.get(key));
+function env(){
+ const map={},handlers={},calls=[];
+ function el(id){if(map[id])return map[id];let html='';return map[id]={id,get innerHTML(){return html},set innerHTML(x){html=x;for(const m of html.matchAll(/id="([^"]+)"/g))el(m[1]);},textContent:'',value:'',hidden:false,click(){},focus(){}};}
+ for(const id of ['header','nav','main','toast','import-file'])el(id);
+ const document={querySelector:q=>map[q.slice(1)]||null,addEventListener:(k,fn)=>handlers[k]=fn,createElement:()=>({click(){}})};
+ const ctx={document,localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},Intl,Date,JSON,console,Math,crypto:require('node:crypto').webcrypto,confirm:()=>true,setTimeout:()=>1,clearTimeout(){},Blob,URL,window:null,scrollTo(){},FundBridge:{exportBackup:(...args)=>calls.push(['backup',...args]),importBackup:()=>calls.push(['import']),exit(){}}};
+ ctx.window=ctx;ctx.globalThis=ctx;vm.createContext(ctx);vm.runInContext(code,ctx);
+ const html=()=>map.main.innerHTML;
+ function input(data,value){handlers.input({target:{dataset:data,value:String(value)}});}
+ return {map,html,calls,click:(act,d={})=>handlers.click({target:{closest:()=>({dataset:{act,...d}})}}),set:(key,value)=>{assert.match(html(),new RegExp('data-key="'+key+'"'));input({key},value);},line:(row,index,key,value)=>{assert.ok(html().includes('data-key="'+key+'" data-row="'+row+'" data-index="'+index+'"'));input({row,index,key},value);},choose:(id,v)=>{assert.ok(map[id]);map[id].value=v;},date:(k,v)=>handlers.change({target:{dataset:{periodField:k},value:v}}),event:e=>ctx.FundNative.onEvent(JSON.stringify(e))};
+}
+let a=env();assert.match(a.html(),/Фонд пока пуст/);assert.match(a.map.nav.innerHTML,/Касса/);
+a.click('nav',{page:'cash'});a.click('new-op',{type:'contribution'});a.set('person','Тимур');a.set('amount','20000');a.click('save-op');assert.equal(saved().ops[0].amount,20000);
+a.click('new-op',{type:'contribution'});a.set('person','Виктор');a.set('amount','10000');a.click('save-op');assert.equal(saved().ops.length,2);
+a.click('nav',{page:'fund'});a.click('new-item');a.set('name','Тест M57');a.choose('work-select','Мойка');a.click('add-preset');
+a.click('add-row',{kind:'works'});a.line('works',1,'name','Сборка');a.click('add-row',{kind:'parts'});
+a.line('parts',0,'name','Втулки');a.line('parts',0,'quantity',2);a.line('parts',0,'cost',500);
+a.click('add-row',{kind:'expenses'});a.line('expenses',0,'name','Расходники');a.line('expenses',0,'amount',250);
+a.click('save-item');let x=saved().items[0];assert.equal(x.number,1);assert.equal(x.acquisitionCost,null);assert.match(a.html(),/Ф-001/);
+assert.match(a.html(),/Работы/);assert.match(a.html(),/1[\s\u00a0]250/);
+a.click('start-work');assert.equal(saved().items[0].status,'В восстановлении');
+a.click('toggle-work',{index:'0'});assert.equal(saved().items[0].status,'В восстановлении');
+a.click('toggle-work',{index:'1'});assert.equal(saved().items[0].status,'Готов к продаже');
+a.click('sell-item');a.set('amount','5000');a.set('destination','timur');a.click('save-sale');assert.equal(saved().items[0].status,'Продан');assert.equal(saved().items[0].sale.destination,'timur');
+a.click('new-op',{type:'payout',item:x.id});a.set('person','Виктор');a.set('amount','1500');a.set('note','За мотор');a.click('save-op');assert.equal(saved().ops[2].itemId,x.id);assert.equal(saved().ops[2].person,'Виктор');assert.match(a.html(),/Выдано из кассы/);
+a.click('nav',{page:'cash'});a.click('new-op',{type:'equipment'});a.set('amount','2000');a.set('note','Инструмент');a.click('save-op');
+assert.match(a.html(),/25[\s\u00a0]250/);assert.match(a.html(),/Продажа напрямую Тимуру/);
+a.click('nav',{page:'finance'});a.click('period',{period:'all'});assert.match(a.html(),/3[\s\u00a0]750/);assert.match(a.html(),/10[\s\u00a0]000/);assert.match(a.html(),/20[\s\u00a0]000/);
+a.date('from','2099-01-01');a.date('to','2025-01-01');assert.match(a.html(),/Проверьте границы периода/);a.click('period',{period:'all'});
+a.click('nav',{page:'fund'});a.click('new-item');a.set('kind','ГБЦ');a.set('name','Тест ГБЦ');a.set('acquisitionCost',3000);a.click('save-item');assert.equal(saved().items[1].acquisitionCost,3000);
+a.click('edit-item');a.set('notes','Сохранить примечание');a.click('save-item');assert.equal(saved().items[1].notes,'Сохранить примечание');
+a=env();assert.match(a.html(),/Ф-002/);assert.match(a.html(),/Ф-001/);
+a.click('nav',{page:'settings'});a.click('backup');const exported=a.calls.find(c=>c[0]==='backup');assert.ok(exported);assert.equal(JSON.parse(exported[1]).app,'GBC_FUND');
+storage.delete(key);a=env();assert.equal(saved().items.length,0);a.event({type:'import',payload:exported[1]});assert.equal(saved().items.length,2);assert.equal(saved().ops.length,4);assert.equal(saved().counter,2);
+a.event({type:'import',payload:'{"schemaVersion":1,"orders":[]}'});assert.equal(saved().items.length,2);assert.match(a.map.toast.textContent,/Не удалось восстановить/);
+console.log('PASS: all four pages, local persistence, item and order creation, real expenses, checklist status, direct sale, deposits, payout, equipment, financial period, backup/export and restore.');
